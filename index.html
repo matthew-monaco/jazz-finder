@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jazz Finder</title>
+<style>
+:root{--bg:#fff;--fg:#1a1a1a;--mut:#666;--ac:#1db954;--bd:#ddd;--card:#f5f5f5}
+@media(prefers-color-scheme:dark){:root{--bg:#121212;--fg:#eee;--mut:#999;--bd:#333;--card:#1c1c1c}}
+*{box-sizing:border-box}body{font:15px system-ui,sans-serif;background:var(--bg);color:var(--fg);margin:0 auto;padding:16px;max-width:1000px}
+h1{margin:0 0 12px}a{color:inherit}
+.ctl{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;background:var(--card);padding:12px;border-radius:8px}
+label{display:flex;flex-direction:column;font-size:12px;color:var(--mut);gap:2px}
+input,select,button{font:inherit;padding:6px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--fg)}
+button{cursor:pointer}button.go{background:var(--ac);color:#000;border:0}
+.bar{display:flex;gap:8px;align-items:center;margin:12px 0;flex-wrap:wrap}.bar .grow{flex:1}
+ul{list-style:none;padding:0;margin:0}
+li{display:flex;gap:12px;padding:10px 4px;border-bottom:1px solid var(--bd);align-items:center}
+li.playing{background:var(--card)}
+.sp{width:130px;flex:none;font-size:12px;color:var(--mut)}
+.m{flex:1;min-width:0}.s{font-size:12px;color:var(--mut)}
+.y{width:90px;flex:none;font-size:12px;color:var(--mut)}
+.src a{font-size:11px;border:1px solid var(--bd);border-radius:10px;padding:1px 7px;text-decoration:none}
+.nf{border:1px dashed var(--bd);border-radius:6px;padding:3px 6px;display:inline-block}
+#np{position:sticky;bottom:0;background:var(--card);padding:8px;border-radius:8px;display:none;gap:8px;align-items:center}
+@media(max-width:640px){li{flex-wrap:wrap}.y{width:auto}}
+</style></head><body>
+<h1>Jazz Finder</h1>
+<div class="ctl">
+  <label>Name A<input id="n1" list="dl" placeholder="e.g. John Coltrane"></label>
+  <label>Role of A<select id="r1"></select></label>
+  <label>Name B (optional)<input id="n2" list="dl" placeholder="e.g. Miles Davis"></label>
+  <label>Role of B<select id="r2"></select></label>
+  <label>Instrument (performer matches)<select id="inst"><option value="">any</option></select></label>
+  <label>Year type<select id="yt"><option value="y">Recorded</option><option value="yc">Composed (estimated)</option></select></label>
+  <label>Year from (or single year)<input id="yf" type="number" placeholder="1950"></label>
+  <label>Year to<input id="yto" type="number" placeholder="1959"></label>
+</div>
+<datalist id="dl"></datalist>
+<div class="bar">
+  <span id="count" class="grow"></span>
+  <label style="flex-direction:row;align-items:center;gap:6px">Sort
+    <select id="sort"><option value="date">Recording date</option><option value="az">A–Z (title)</option></select></label>
+  <button id="playall" class="go">▶ Play results</button>
+  <button id="login">Connect Spotify</button>
+</div>
+<ul id="list"></ul>
+<button id="more" style="display:none;margin:12px auto">Show more</button>
+<div id="np"><button id="pv">⏮</button><button id="pp">⏯</button><button id="nx">⏭</button><span id="npt"></span></div>
+<p class="s" style="color:var(--mut);font-size:12px">Metadata: <a href="https://musicbrainz.org/">MusicBrainz</a> (CC0 core data). Playback: Spotify (Premium required).</p>
+
+<script>
+const $=id=>document.getElementById(id), sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const N=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const SRC={musicbrainz:r=>`https://musicbrainz.org/recording/${r.id}`,discogs:r=>r.durl||'https://www.discogs.com/'};
+let DATA=[],NAMES=[],cur=[],shown=0,PAGE=100;
+
+/* ---------- data + search ---------- */
+fetch('data/recordings.json').then(r=>r.json()).then(d=>{
+  DATA=d;const nm=new Set(),ins=new Set();
+  d.forEach(r=>{r._p=r.p.map(x=>N(x[0]));r._c=r.c.map(N);r._l=r.l.map(N);
+    r.p.forEach(x=>{nm.add(x[0]);if(x[1]!=='lead')ins.add(x[1])});r.c.forEach(x=>nm.add(x));r.l.forEach(x=>nm.add(x))});
+  NAMES=[...nm].sort();
+  [...ins].sort().forEach(i=>$('inst').add(new Option(i,N(i))));
+  run();
+}).catch(()=>$('count').textContent='Could not load data/recordings.json — run tools/build_data.py first.');
+for(const r of ['r1','r2'])['any|Any role','composer|Composer','lyricist|Lyricist','performer|Performer / sideman'].forEach(o=>{const [v,t]=o.split('|');$(r).add(new Option(t,v))});
+
+function has(r,q,role,inst){
+  const hit=a=>a.some(n=>n.includes(q));
+  const perf=()=>r.p.some((x,i)=>r._p[i].includes(q)&&(!inst||(x[1]!=='lead'&&N(x[1]).includes(inst))));
+  if(role==='composer')return hit(r._c);
+  if(role==='lyricist')return hit(r._l);
+  if(role==='performer')return perf();
+  return hit(r._c)||hit(r._l)||perf();
+}
+function run(){
+  const q1=N($('n1').value),q2=N($('n2').value),inst=$('inst').value,k=$('yt').value;
+  let f=parseInt($('yf').value),t=parseInt($('yto').value);
+  if(!isNaN(f)&&isNaN(t))t=null;            // from only -> open ended; type both for a single year (same value)
+  cur=DATA.filter(r=>{
+    if(q1&&!has(r,q1,$('r1').value,inst))return false;
+    if(q2&&!has(r,q2,$('r2').value,inst))return false;
+    if(!isNaN(f)||!isNaN(t)){const y=r[k];if(!y)return false;if(!isNaN(f)&&y<f)return false;if(t&&y>t)return false}
+    return true;
+  });
+  cur.sort($('sort').value==='az'?(a,b)=>a.t.localeCompare(b.t):(a,b)=>(a.y||9999)-(b.y||9999)||a.t.localeCompare(b.t));
+  $('count').textContent=`${cur.length.toLocaleString()} recordings`;
+  shown=0;$('list').innerHTML='';more();startResolve();
+}
+function more(){
+  const frag=cur.slice(shown,shown+PAGE).map((r,i)=>row(r,shown+i)).join('');
+  $('list').insertAdjacentHTML('beforeend',frag);shown=Math.min(cur.length,shown+PAGE);
+  $('more').style.display=shown<cur.length?'block':'none';
+}
+function row(r,i){
+  const side=r.p.filter(x=>x[1]!=='lead').map(x=>`${esc(x[0])} <i>(${esc(x[1])})</i>`).join(', ');
+  return `<li id="li-${r.id}"><div class="sp" id="sp-${r.id}">${spCell(r,i)}</div>
+  <div class="m"><b>${esc(r.t)}</b> — ${esc(r.a)}
+   <div class="s">${r.c.length?'Music: '+esc(r.c.join(', ')):''}${r.l.length?' · Words: '+esc(r.l.join(', ')):''}</div>
+   <div class="s">${side}</div></div>
+  <div class="y">Rec. ${r.y||'?'}<br>${r.yc?'Comp. ~'+r.yc:''}</div>
+  <div class="src">${r.src.map(s=>`<a href="${SRC[s](r)}" target="_blank" rel="noopener">${s}</a>`).join(' ')}</div></li>`;
+}
+let deb;for(const id of ['n1','n2'])$(id).addEventListener('input',e=>{
+  const v=N(e.target.value);$('dl').innerHTML=v.length<2?'':NAMES.filter(n=>N(n).includes(v)).slice(0,30).map(n=>`<option value="${esc(n)}">`).join('');
+  clearTimeout(deb);deb=setTimeout(run,250)});
+for(const id of ['r1','r2','inst','yt','yf','yto','sort'])$(id).addEventListener('change',run);
+$('more').onclick=()=>{more();startResolve()};
+
+/* ---------- Spotify (PKCE, no server) ---------- */
+const S={cid:localStorage.cid||'',tok:JSON.parse(localStorage.tok||'null'),dev:null,cache:JSON.parse(localStorage.sp||'{}')};
+const REDIRECT=location.origin+location.pathname;
+const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+$('login').onclick=async()=>{
+  if(!S.cid||!confirm('Use saved Spotify Client ID?\n(Cancel to enter a different one)')){const c=prompt('Your Spotify app Client ID:');if(!c)return;S.cid=c.trim();localStorage.cid=S.cid}
+  const v=b64(crypto.getRandomValues(new Uint8Array(48)));localStorage.ver=v;
+  const ch=b64(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v)));
+  location.href='https://accounts.spotify.com/authorize?'+new URLSearchParams({response_type:'code',client_id:S.cid,
+    scope:'streaming user-read-email user-read-private user-modify-playback-state user-read-playback-state',
+    code_challenge_method:'S256',code_challenge:ch,redirect_uri:REDIRECT});
+};
+async function tokenReq(body){
+  const r=await fetch('https://accounts.spotify.com/api/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:S.cid,...body})});
+  const j=await r.json();if(!j.access_token)throw j;
+  S.tok={a:j.access_token,r:j.refresh_token||S.tok?.r,e:Date.now()+j.expires_in*1000-60000};localStorage.tok=JSON.stringify(S.tok);
+}
+async function token(){if(!S.tok)return null;if(Date.now()>S.tok.e)await tokenReq({grant_type:'refresh_token',refresh_token:S.tok.r});return S.tok.a}
+async function api(path,opt={}){
+  const r=await fetch('https://api.spotify.com/v1'+path,{...opt,headers:{Authorization:'Bearer '+await token(),'Content-Type':'application/json'}});
+  if(r.status===429){await sleep((+r.headers.get('Retry-After')||2)*1000);return api(path,opt)}
+  return r;
+}
+(async()=>{
+  const code=new URLSearchParams(location.search).get('code');
+  if(code){try{await tokenReq({grant_type:'authorization_code',code,redirect_uri:REDIRECT,code_verifier:localStorage.ver})}catch(e){alert('Spotify login failed: '+JSON.stringify(e))}history.replaceState({},'',REDIRECT)}
+  if(S.tok){$('login').textContent='Spotify connected';initPlayer();startResolve()}
+})();
+
+let player;
+function initPlayer(){
+  window.onSpotifyWebPlaybackSDKReady=()=>{
+    player=new Spotify.Player({name:'Jazz Finder',getOAuthToken:async cb=>cb(await token()),volume:.8});
+    player.addListener('ready',e=>S.dev=e.device_id);
+    player.addListener('authentication_error',()=>{localStorage.removeItem('tok');alert('Spotify session expired — reconnect.')});
+    player.addListener('account_error',()=>alert('Spotify Premium is required for in-browser playback.'));
+    player.addListener('player_state_changed',st=>{
+      if(!st)return;const t=st.track_window.current_track;$('np').style.display='flex';
+      $('npt').textContent=`${t.name} — ${t.artists.map(a=>a.name).join(', ')}`;
+      document.querySelectorAll('li.playing').forEach(e=>e.classList.remove('playing'));
+      const id=Object.keys(S.cache).find(k=>S.cache[k]===t.uri);if(id)$('li-'+id)?.classList.add('playing');
+    });
+    player.connect();
+  };
+  const s=document.createElement('script');s.src='https://sdk.scdn.co/spotify-player.js';document.head.appendChild(s);
+}
+$('pv').onclick=()=>player?.previousTrack();$('pp').onclick=()=>player?.togglePlay();$('nx').onclick=()=>player?.nextTrack();
+
+function spCell(r,i){
+  if(!S.tok)return '';
+  const u=S.cache[r.id];
+  if(u===undefined)return '…';
+  return u?`<button class="go" onclick="play(${i})">▶ Play</button>`:'<span class="nf">Not found on Spotify</span>';
+}
+const base=t=>N(t).replace(/\(.*?\)|\[.*?\]/g,'').replace(/[^a-z0-9 ]/g,'').trim();
+async function resolve(r){
+  if(r.id in S.cache)return S.cache[r.id];
+  let uri=0;
+  const qs=[...(r.isrc||[]).map(i=>'isrc:'+i),`track:"${r.t}" artist:"${r.p[0][0]}"`];
+  for(const q of qs){
+    const j=await(await api('/search?type=track&limit=10&q='+encodeURIComponent(q))).json();
+    const it=j.tracks?.items||[];
+    const m=q.startsWith('isrc:')?it[0]:it.find(x=>base(x.name)===base(r.t)&&x.artists.some(a=>N(a.name)===N(r.p[0][0])));
+    if(m){uri=m.uri;break}
+  }
+  S.cache[r.id]=uri;localStorage.sp=JSON.stringify(S.cache);return uri;
+}
+let gen=0;
+async function startResolve(){            // resolves visible rows first, then the rest of the first 300 results
+  if(!S.tok)return;const my=++gen;
+  for(let i=0;i<Math.min(cur.length,300);i++){
+    if(my!==gen)return;const r=cur[i];
+    if(r.id in S.cache)continue;
+    try{await resolve(r)}catch(e){console.warn(e);await sleep(1000);continue}
+    const el=$('sp-'+r.id);if(el)el.innerHTML=spCell(r,i);
+  }
+}
+async function play(i){
+  if(!S.dev){alert('Player is still starting — try again in a moment.');return}
+  player.activateElement();
+  const batch=cur.slice(i,i+100);
+  for(const r of batch.slice(0,25))await resolve(r);          // make sure the next few are known before starting
+  const uris=batch.map(r=>S.cache[r.id]).filter(Boolean);
+  if(!uris.length){alert('None of these were found on Spotify.');return}
+  await api('/me/player/play?device_id='+S.dev,{method:'PUT',body:JSON.stringify({uris})});
+}
+$('playall').onclick=()=>S.tok?play(0):alert('Connect Spotify first.');
+</script></body></html>
