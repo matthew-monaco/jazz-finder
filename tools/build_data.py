@@ -7,7 +7,7 @@ Rate limit: 1 request/second (MusicBrainz rule), so ~3,500 recordings per hour.
 """
 import argparse, hashlib, json, os, time, requests
 
-UA = "JazzFinder/0.1 ( CHANGE-ME@example.com )"   # MusicBrainz requires a real contact
+UA = "JazzFinder/0.1 ( matthew.t.monaco@gmail.com )"   # MusicBrainz requires a real contact
 BASE = "https://musicbrainz.org/ws/2"
 S = requests.Session(); S.headers["User-Agent"] = UA
 os.makedirs("cache", exist_ok=True)
